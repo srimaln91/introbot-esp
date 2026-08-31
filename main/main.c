@@ -1,6 +1,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_log.h"
 #include "hal/gpio_types.h"
 #include "iot_servo.h"
@@ -32,6 +33,12 @@
 
 #define SERVO_MIN_US 700
 #define SERVO_MAX_US 2200
+
+// Motor speed PWM: LEDC timer 1
+// Timer 0 / channel 0 belongs to the servo
+#define MOTOR_PWM_FREQ_HZ 20000  // 20 kHz
+#define MOTOR_PWM_MAX_DUTY 1023  // 10-bit duty resolution
+#define MOTOR_SPEED_PCT 50       // cruising speed, % of full
 
 #define DBG_SR_OE 1
 
@@ -75,6 +82,42 @@ void move()
 void on()
 {
     gpio_set_level(SR_OE, 0 || !DBG_SR_OE);
+}
+
+static void motor_pwm_init(void)
+{
+    ledc_timer_config_t timer_cfg = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = LEDC_TIMER_1,
+        .freq_hz = MOTOR_PWM_FREQ_HZ,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
+
+    const gpio_num_t pwm_pins[4] = { LR_PWM, LF_PWM, RF_PWM, RR_PWM };
+    for (int i = 0; i < 4; i++) {
+        ESP_ERROR_CHECK(ledc_bind_channel_timer(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1 + i, LEDC_TIMER_1));
+        ledc_channel_config_t ch_cfg = {
+            .gpio_num = pwm_pins[i],
+            .speed_mode = LEDC_LOW_SPEED_MODE,
+            .channel = LEDC_CHANNEL_1 + i,
+            .intr_type = LEDC_INTR_DISABLE,
+            .timer_sel = LEDC_TIMER_1,
+            .duty = 0, // motors stay off until set_motor_speed()
+        };
+        ESP_ERROR_CHECK(ledc_channel_config(&ch_cfg));
+    }
+}
+
+void set_motor_speed(uint8_t percent)
+{
+    if (percent > 100) percent = 100;
+    uint32_t duty = (percent * MOTOR_PWM_MAX_DUTY) / 100;
+    for (int i = 0; i < 4; i++) {
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1 + i, duty);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1 + i);
+    }
 }
 
 void turn_right()
@@ -241,10 +284,7 @@ void app_main(void)
      gpio_config_t io_out_conf = {
         .mode = GPIO_MODE_OUTPUT,
         .pin_bit_mask =
-            (1ULL << LR_PWM) |
-            (1ULL << LF_PWM) |
-            (1ULL << RF_PWM) |
-            (1ULL << RR_PWM) |
+            // the four *_PWM pins are claimed by LEDC in motor_pwm_init()
             (1ULL << LEFT_EN) |
             (1ULL << RIGHT_EN) |
             (1ULL << SR_DATA) |
@@ -264,11 +304,9 @@ void app_main(void)
  
     gpio_config(&io_in_conf);
 
-    // full speed
-    gpio_set_level(LR_PWM, 1);
-    gpio_set_level(LF_PWM, 1);
-    gpio_set_level(RF_PWM, 1);
-    gpio_set_level(RR_PWM, 1);
+    // motor speed: PWM the drivers' speed inputs (was static full speed)
+    motor_pwm_init();
+    set_motor_speed(MOTOR_SPEED_PCT);
 
     // enable both motors
     gpio_set_level(LEFT_EN, 1);
@@ -329,7 +367,7 @@ void app_main(void)
             // move back a bit to give space for pivot turn
             backward();
             move();
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            vTaskDelay(pdMS_TO_TICKS(500));
             stop();
 
             obstacle_distance dist = getDistance();
