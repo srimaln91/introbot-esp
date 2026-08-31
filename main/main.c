@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "esp_timer.h"
 
+
 #define LR_PWM  GPIO_NUM_22
 #define LF_PWM  GPIO_NUM_21
 
@@ -32,13 +33,15 @@
 #define SERVO_MIN_US 700
 #define SERVO_MAX_US 2200
 
+#define DBG_SR_OE 1
+
 const char *TAG = "ROBOT";
 
 servo_handle_t servo = NULL;
 
 typedef struct {
-    int left;
-    int right;
+    float left;
+    float right;
 } obstacle_distance;
 
 static void shift_out(uint8_t value)
@@ -50,10 +53,28 @@ static void shift_out(uint8_t value)
         gpio_set_level(SR_CLOCK, 1);
     }
 
+    // Latch shift register
     gpio_set_level(SR_LATCH, 1);
-    vTaskDelay(pdMS_TO_TICKS(1000));
     gpio_set_level(SR_LATCH, 0);
+}
 
+void stop()
+{
+    gpio_set_level(LEFT_EN, 0);
+    gpio_set_level(RIGHT_EN, 0);
+    gpio_set_level(SR_OE, 1);
+}
+
+void move()
+{
+    gpio_set_level(LEFT_EN, 1);
+    gpio_set_level(RIGHT_EN, 1);
+    gpio_set_level(SR_OE, 0 || !DBG_SR_OE);
+}
+
+void on()
+{
+    gpio_set_level(SR_OE, 0 || !DBG_SR_OE);
 }
 
 void turn_right()
@@ -92,71 +113,71 @@ void forward()
     ESP_LOGI(TAG, "direction configured to forward");
 }
 
-void stop()
+void backward()
 {
-    gpio_set_level(LEFT_EN, 0);
-    gpio_set_level(RIGHT_EN, 0);
-    gpio_set_level(SR_OE, 1);
+    uint8_t direction =
+        (1 << 1) |  // Left AIN2
+        (1 << 3) |  // Left BIN2
+        (1 << 5) |  // Right AIN1
+        (1 << 6);   // Right BIN1
+
+    shift_out(direction);
+    ESP_LOGI(TAG, "direction configured to backward");
 }
 
-void start()
-{
-    gpio_set_level(LEFT_EN, 1);
-    gpio_set_level(RIGHT_EN, 1);
-    gpio_set_level(SR_OE, 0);
-}
-
-float read_ultrasonic_cm(void){
-    gpio_set_level(USS_TRIG,  0);
+float read_ultrasonic_cm(void) {
+    // 1. Ensure clean low state
+    gpio_set_level(USS_TRIG, 0);
     ets_delay_us(2);
 
+    // 2. Trigger the sensor with a clean 10us High pulse
     gpio_set_level(USS_TRIG, 1);
     ets_delay_us(10);
-
     gpio_set_level(USS_TRIG, 0);
 
-    uint32_t timeout = 50000; // 50ms timeout
-    while(gpio_get_level(USS_ECHO) == 0){
-        --timeout;
-        if (timeout == 0) {
-            // sensor timeout
-            return -1.0;
+    // 3. Wait for Echo pin to go HIGH (with a real 50ms timestamped timeout)
+    int64_t start_wait = esp_timer_get_time();
+    while (gpio_get_level(USS_ECHO) == 0) {
+        if ((esp_timer_get_time() - start_wait) > 50000) { 
+            ESP_LOGE(TAG, "Timeout waiting for Echo HIGH");
+            return -1.0f; 
         }
     }
 
-    // start timing
-    int64_t start_time = esp_timer_get_time();
+    // 4. Echo pin is HIGH, capture the start time
+    int64_t echo_start = esp_timer_get_time();
     
-    // wait for echo pin to go low
-    timeout = 50000;
-    while(gpio_get_level(USS_ECHO) == 1) {
-        --timeout;
-        if(timeout == 0){
-            return -1.0;
+    // 5. Wait till the ECHO pin goes low
+    while (gpio_get_level(USS_ECHO) == 1) {
+        if ((esp_timer_get_time() - echo_start) > 50000) { 
+            ESP_LOGE(TAG, "Timeout waiting for Echo LOW (Out of range)");
+            return -1.0f; 
         }
     }
 
-    // end timing
-    int64_t end_time = esp_timer_get_time();
-    int64_t duration = end_time - start_time;
+    // 6. Capture the finish time and measure duration
+    int64_t echo_end = esp_timer_get_time();
+    int64_t duration = echo_end - echo_start;
 
-    // calculate distance in centimetres
-    // speed of sound = 0.0343 cm/us. Divide by 2 for the round-trip journey.
-    float distance = (duration*0.0343f)/ 2.0f;
+    // Calculate distance: (duration_us * speed_of_sound) / 2
+    float distance = (duration * 0.0343f) / 2.0f;
 
     return distance;
 }
+
 
 float get_left_distance(void){
     float dist = 0;
 
     iot_servo_write_angle(servo, 180);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(300)); 
     
     dist = read_ultrasonic_cm();
 
-    // reset servo
+    ESP_LOGI(TAG, "left distance: %.2f cm", dist);
+
     iot_servo_write_angle(servo, 90);
+    vTaskDelay(pdMS_TO_TICKS(300));
 
     return dist;
 }
@@ -165,13 +186,31 @@ float get_right_distance(void){
     float dist = 0;
 
     iot_servo_write_angle(servo, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(300));
 
-    // measure
     dist = read_ultrasonic_cm();
 
-    //reset servo
+    ESP_LOGI(TAG, "right distance: %.2f cm", dist);
+
     iot_servo_write_angle(servo, 90);
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    return dist;
+}
+
+float get_front_distance(void){
+    float dist = 0;
+    float current_angle = 90;
+
+    iot_servo_read_angle(servo, &current_angle);
+    if (current_angle != 90) {
+        ESP_LOGI(TAG, "servo not centred, centering now");
+        iot_servo_write_angle(servo, 90);
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+
+    dist = read_ultrasonic_cm();
+    ESP_LOGI(TAG, "front distance: %.2f cm", dist);
 
     return dist;
 }
@@ -184,6 +223,12 @@ obstacle_distance getDistance(void){
 
     //get right distance
     dist.right = get_right_distance();
+
+    // A timeout (-1.0) means "no echo" = open space, not a wall at 0 cm.
+    // Map invalid readings to a large distance so the turn decision
+    // favours the genuinely open side.
+    if (dist.left <= 0)  dist.left = 999.0f;
+    if (dist.right <= 0) dist.right = 999.0f;
 
     return dist;
 }
@@ -274,27 +319,35 @@ void app_main(void)
              SERVO_GPIO, SERVO_MIN_US, SERVO_MAX_US);
     vTaskDelay(pdMS_TO_TICKS(1000));
 
-    start();
+    on();
 
     while (1) {
-        //check distance
-        float distance = read_ultrasonic_cm();
-        if (distance < 30) {
-            //check right
-            obstacle_distance dist = getDistance();
+        float distance = get_front_distance();
+        if (distance > 0 && distance < 50) { // >0 rejects the -1.0 timeout reading
+            stop();
 
+            // move back a bit to give space for pivot turn
+            backward();
+            move();
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            stop();
+
+            obstacle_distance dist = getDistance();
             if (dist.right < dist.left) {
                 turn_left();
             } else {
                 turn_right();
             }
 
-            // delay to allow vehicle to turn
+            move();
+            // Delay to allow vehicle to complete its pivot turn frame
             vTaskDelay(pdMS_TO_TICKS(1000));
+            stop();
         }
 
+        // Resume moving forward
         forward();
-        
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        move();
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
