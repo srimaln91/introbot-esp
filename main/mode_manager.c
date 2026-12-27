@@ -25,7 +25,7 @@ static mode_manager_t s_mgr = {0};
 static bool driver_vtable_complete(const vehicle_driver_t *d)
 {
     return d->forward && d->backward && d->turn_left && d->turn_right &&
-           d->stop && d->set_speed && d->get_front_distance && d->scan_sides;
+           d->stop && d->set_speed;
 }
 
 void mode_manager_init(vehicle_driver_t driver)
@@ -94,4 +94,15 @@ bool mode_manager_switch_to(drive_mode_id_t id)
 const char *mode_manager_current_name(void)
 {
     return s_mgr.has_active ? s_mgr.modes[s_mgr.active_id].name : "none";
+}
+
+bool mode_manager_find(const char *name, drive_mode_id_t *out_id)
+{
+    for (int i = 0; i < DRIVE_MODE_COUNT; i++) {
+        if (s_mgr.registered[i] && strcmp(s_mgr.modes[i].name, name) == 0) {
+            *out_id = (drive_mode_id_t)i;
+            return true;
+        }
+    }
+    return false;
 }

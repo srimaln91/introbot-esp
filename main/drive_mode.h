@@ -1,7 +1,7 @@
 #ifndef DRIVE_MODE_H
 #define DRIVE_MODE_H
 
-#include "driver.h"  // vehicle_driver_t, obstacle_distance
+#include "driver.h"  // vehicle_driver_t
 
 // Every driving mode (autonomous, manual/wifi, AI, remote-internet, ...)
 // implements this interface. A mode owns no hardware state directly —

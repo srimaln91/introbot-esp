@@ -6,18 +6,26 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
-#include "pins.h"
+#include "obstacle_sensor.h"
+#include "telemetry.h"
 
 static const char *TAG = "MODE_AUTO";
 
-#define OBSTACLE_THRESHOLD_CM 50
 #define BACKUP_MS             500
 #define TURN_MS               1000
 #define LOOP_DELAY_MS         50
+// Consecutive "sensor did not respond" readings before the mode refuses to
+// drive blind. Recovers by itself as soon as a reading comes back.
+#define SENSOR_FAULT_READINGS 3
+#define SENSOR_FAULT_RETRY_MS 1000
+// A single short reading is not trusted: the HC-SR04 produces occasional
+// spurious echoes, especially with motors running. React only after this
+// many consecutive readings under the threshold (~60 ms apart).
+#define OBSTACLE_CONFIRM_READINGS 2
 
 // 4096 was not enough: floating-point ESP_LOGx formatting (e.g. "%.2f")
 // is heavy on stack by itself, and this task's call chain also nests
-// through get_front_distance/scan_sides -> iot_servo_* -> ultrasonic
+// through obstacle_sensor_* -> iot_servo_* -> ultrasonic
 // timing loops -> more logging. That combination overflowed the stack
 // and corrupted a return address, producing an InstructionFetchError
 // panic rather than a clean "stack overflow" message. 8192 gives
@@ -43,112 +51,6 @@ typedef struct {
 // one autonomous mode instance ever exists at a time in this program.
 static autonomous_ctx_t s_ctx = {0};
 
-static float read_ultrasonic_cm(void)
-{
-    gpio_set_level(USS_TRIG, 0);
-    ets_delay_us(2);
-
-    gpio_set_level(USS_TRIG, 1);
-    ets_delay_us(10);
-    gpio_set_level(USS_TRIG, 0);
-
-    int64_t start_wait = esp_timer_get_time();
-    while (gpio_get_level(USS_ECHO) == 0) {
-        if ((esp_timer_get_time() - start_wait) > 50000) {
-            ESP_LOGE(TAG, "Timeout waiting for Echo HIGH");
-            return -1.0f;
-        }
-    }
-
-    int64_t echo_start = esp_timer_get_time();
-    while (gpio_get_level(USS_ECHO) == 1) {
-        if ((esp_timer_get_time() - echo_start) > 50000) {
-            ESP_LOGE(TAG, "Timeout waiting for Echo LOW (out of range)");
-            return -1.0f;
-        }
-    }
-
-    int64_t echo_end = esp_timer_get_time();
-    int64_t duration = echo_end - echo_start;
-    return (duration * 0.0343f) / 2.0f;
-}
-
-static float read_ultrasonic_cm(void)
-{
-    gpio_set_level(USS_TRIG, 0);
-    ets_delay_us(2);
-
-    gpio_set_level(USS_TRIG, 1);
-    ets_delay_us(10);
-    gpio_set_level(USS_TRIG, 0);
-
-    int64_t start_wait = esp_timer_get_time();
-    while (gpio_get_level(USS_ECHO) == 0) {
-        if ((esp_timer_get_time() - start_wait) > 50000) {
-            ESP_LOGE(TAG, "Timeout waiting for Echo HIGH");
-            return -1.0f;
-        }
-    }
-
-    int64_t echo_start = esp_timer_get_time();
-    while (gpio_get_level(USS_ECHO) == 1) {
-        if ((esp_timer_get_time() - echo_start) > 50000) {
-            ESP_LOGE(TAG, "Timeout waiting for Echo LOW (out of range)");
-            return -1.0f;
-        }
-    }
-
-    int64_t echo_end = esp_timer_get_time();
-    int64_t duration = echo_end - echo_start;
-    return (duration * 0.0343f) / 2.0f;
-}
-
-
-static float get_left_distance(hbridge_ctx_t *self)
-{
-    iot_servo_write_angle(self->servo, 180);
-    vTaskDelay(pdMS_TO_TICKS(300));
-
-    float dist = read_ultrasonic_cm();
-    ESP_LOGI(TAG, "left distance: %.2f cm", dist);
-
-    iot_servo_write_angle(self->servo, 90);
-    vTaskDelay(pdMS_TO_TICKS(300));
-
-    return dist;
-}
-
-static float get_right_distance(hbridge_ctx_t *self)
-{
-    iot_servo_write_angle(self->servo, 0);
-    vTaskDelay(pdMS_TO_TICKS(300));
-
-    float dist = read_ultrasonic_cm();
-    ESP_LOGI(TAG, "right distance: %.2f cm", dist);
-
-    iot_servo_write_angle(self->servo, 90);
-    vTaskDelay(pdMS_TO_TICKS(300));
-
-    return dist;
-}
-
-static obstacle_distance hbridge_scan_sides(void *ctx)
-{
-    hbridge_ctx_t *self = (hbridge_ctx_t *)ctx;
-    obstacle_distance dist;
-
-    dist.left = get_left_distance(self);
-    dist.right = get_right_distance(self);
-
-    // A timeout (-1.0) means "no echo" = open space, not a wall at 0 cm.
-    // Map invalid readings to a large distance so the turn decision
-    // favours the genuinely open side.
-    if (dist.left <= 0)  dist.left = 999.0f;
-    if (dist.right <= 0) dist.right = 999.0f;
-
-    return dist;
-}
-
 static void autonomous_task(void *arg)
 {
     autonomous_ctx_t *self = (autonomous_ctx_t *)arg;
@@ -156,14 +58,45 @@ static void autonomous_task(void *arg)
 
     ESP_LOGI(TAG, "autonomous mode started");
 
-    while (!self->stop_requested) {
-        float distance = drv->get_front_distance(drv->ctx);
+    int no_response = 0;
+    int near_count = 0;
 
-        // >0 rejects the -1.0 "timeout / no echo" reading from the driver
-        if (distance > 0 && distance < OBSTACLE_THRESHOLD_CM) {
+    while (!self->stop_requested) {
+        float distance = obstacle_sensor_front_cm();
+
+        if (distance == OBSTACLE_SENSOR_NO_RESPONSE) {
+            if (++no_response == SENSOR_FAULT_READINGS) {
+                ESP_LOGE(TAG, "ultrasonic sensor not responding (no ECHO pulse) — "
+                              "stopped; check its power supply and wiring");
+            }
+            if (no_response >= SENSOR_FAULT_READINGS) {
+                telemetry_set_action("sensor fault: stopped");
+                drv->stop(drv->ctx);
+                vTaskDelay(pdMS_TO_TICKS(SENSOR_FAULT_RETRY_MS));
+                continue;
+            }
+        } else {
+            if (no_response >= SENSOR_FAULT_READINGS) {
+                ESP_LOGI(TAG, "ultrasonic sensor responding again, resuming");
+            }
+            no_response = 0;
+        }
+
+        // >0 rejects the negative "out of range" / "no response" / "invalid"
+        // codes. An invalid reading neither confirms nor clears an obstacle.
+        if (distance > 0 && distance < AUTONOMOUS_OBSTACLE_CM) {
+            near_count++;
+        } else if (distance != OBSTACLE_SENSOR_INVALID) {
+            near_count = 0;
+        }
+
+        if (near_count >= OBSTACLE_CONFIRM_READINGS) {
+            near_count = 0;
+            ESP_LOGI(TAG, "obstacle ahead at %.1f cm, avoiding", distance);
             drv->stop(drv->ctx);
 
             // Back up a bit to give space for the pivot turn.
+            telemetry_set_action("obstacle: reversing");
             drv->backward(drv->ctx);
             vTaskDelay(pdMS_TO_TICKS(BACKUP_MS));
             drv->stop(drv->ctx);
@@ -172,10 +105,13 @@ static void autonomous_task(void *arg)
                 break;
             }
 
-            obstacle_distance dist = drv->scan_sides(drv->ctx);
+            telemetry_set_action("scanning");
+            obstacle_distance dist = obstacle_sensor_scan_sides();
             if (dist.right < dist.left) {
+                telemetry_set_action("turning left");
                 drv->turn_left(drv->ctx);
             } else {
+                telemetry_set_action("turning right");
                 drv->turn_right(drv->ctx);
             }
 
@@ -188,6 +124,7 @@ static void autonomous_task(void *arg)
             }
         }
 
+        telemetry_set_action("forward");
         drv->forward(drv->ctx);
         vTaskDelay(pdMS_TO_TICKS(LOOP_DELAY_MS));
     }
@@ -195,6 +132,7 @@ static void autonomous_task(void *arg)
     // Always leave the vehicle stopped when this mode exits, whether it
     // exited because of an obstacle-handling break or a stop() request.
     drv->stop(drv->ctx);
+    telemetry_set_action("stopped");
     ESP_LOGI(TAG, "autonomous mode stopped");
     ESP_LOGI(TAG, "stack high water mark: %u words free",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -214,7 +152,10 @@ static void autonomous_start(void *ctx, const vehicle_driver_t *driver)
         self->stopped_sem = xSemaphoreCreateBinary();
     }
 
-    xTaskCreate(autonomous_task, "autonomous_mode", AUTONOMOUS_TASK_STACK_SIZE, self, 5, &self->task_handle);
+    // Core 1: Wi-Fi runs on core 0 and would otherwise preempt the
+    // microsecond echo timing and inflate readings.
+    xTaskCreatePinnedToCore(autonomous_task, "autonomous_mode", AUTONOMOUS_TASK_STACK_SIZE,
+                            self, 5, &self->task_handle, 1);
 }
 
 static void autonomous_stop(void *ctx)

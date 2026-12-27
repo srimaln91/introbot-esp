@@ -1,0 +1,32 @@
+menu "IntroBot"
+
+    config INTROBOT_PROV_USERNAME
+        string "BLE provisioning username"
+        default "wifiprov"
+        help
+            Security 2 (SRP6a) username. "wifiprov" is what the ESP BLE Prov
+            app fills in by default.
+
+    config INTROBOT_PROV_PASSWORD
+        string "BLE provisioning password (proof of possession)"
+        default "introbot"
+        help
+            The app asks for this before it can send Wi-Fi credentials.
+            Change it so neighbours can't provision your robot.
+
+    config INTROBOT_HOSTNAME
+        string "Hostname (DHCP and mDNS)"
+        default "introbot"
+        help
+            The web UI will be reachable at http://<hostname>.local/
+
+    config INTROBOT_MANUAL_DEADMAN_MS
+        int "Manual mode dead-man timeout (ms)"
+        default 500
+        range 150 5000
+        help
+            Motors stop if no drive command arrives within this time. The
+            web UI repeats commands while a button is held, so this only
+            trips when the connection drops.
+
+endmenu
