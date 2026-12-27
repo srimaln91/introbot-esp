@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>IntroBot</title>
+<style>
+  :root {
+    --bg: #12151a; --panel: #1b2028; --line: #2a313c; --text: #e6e9ee;
+    --muted: #8a94a3; --accent: #3fb68b; --warn: #e0a43a; --bad: #e05a4f;
+    /* dvh tracks the visible area as mobile browser toolbars show and hide. */
+    --vh: 1vh; --gap: 10px;
+    --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc(13 * var(--vh)));
+  }
+  @supports (height: 1dvh) { :root { --vh: 1dvh; } }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: calc(100 * var(--vh)); overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  /* The page never scrolls: the radar takes whatever height is left over. */
+  body { display: flex; flex-direction: column; align-items: center;
+    padding: 12px 16px 16px;
+    user-select: none; -webkit-user-select: none; touch-action: none; }
+  header { width: 100%; max-width: 420px; display: flex; align-items: center;
+    justify-content: space-between; margin-bottom: 12px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
+  .conn { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+  .dot.ok { background: var(--accent); }
+
+  body > * { flex: none; }
+
+  .modes { width: 100%; max-width: 420px; display: grid; grid-template-columns: 1fr 1fr;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 4px; }
+  .modes button { border: 0; border-radius: 9px; padding: 12px; font: inherit; font-weight: 600;
+    color: var(--muted); background: transparent; cursor: pointer; }
+  .modes button.on { background: var(--accent); color: #0b1410; }
+  .modes button:disabled { opacity: .5; cursor: default; }
+
+  .tele { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;
+    width: 100%; max-width: 420px; margin-top: 12px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; }
+  .tele-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .dist { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .dist small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+  .dist.near { color: var(--bad); }
+  .action { font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: #24303b; color: var(--text); white-space: nowrap; }
+  .action.alert { background: var(--bad); color: #fff; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 2px; min-height: 16px; }
+  .tele > * { flex: none; }
+  .tele .radar { display: block; flex: 0 1 auto; min-height: 0; width: 100%; margin-top: 6px; }
+  .radar .ring { fill: none; stroke: var(--line); stroke-width: 1; }
+  .radar .ring.th { stroke: var(--bad); stroke-dasharray: 3 3; opacity: .8; }
+  .radar text { fill: var(--muted); font-size: 8px; }
+  .radar .beam { stroke: var(--accent); stroke-width: 2; stroke-linecap: round;
+    transition: transform .25s ease-out; transform-origin: 110px 112px; }
+  .radar .hit { fill: var(--accent); transition: cx .2s, cy .2s; }
+  .radar .hit.near { fill: var(--bad); }
+  .radar .scan { fill: var(--warn); }
+  .radar .bot { fill: var(--text); }
+  .tele.stale .beam, .tele.stale .hit { opacity: .35; }
+  .fault { display: none; margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+    background: rgba(224, 90, 79, .15); color: var(--bad); font-size: 13px; }
+  .tele.faulted .fault { display: block; }
+
+  .note { min-height: 22px; margin: 8px 0 4px; color: var(--warn); font-size: 13px; text-align: center; }
+
+  .pad { display: grid; grid-template-columns: repeat(3, var(--cell)); grid-template-rows: repeat(3, var(--cell));
+    gap: var(--gap); margin: 4px 0 16px; transition: opacity .2s; }
+  .pad.off { opacity: .3; pointer-events: none; }
+  .pad button { border: 1px solid var(--line); border-radius: 18px; background: var(--panel);
+    color: var(--text); font-size: 34px; cursor: pointer; touch-action: none; }
+  .pad button.held { background: var(--accent); color: #0b1410; border-color: var(--accent); }
+  .pad .stop { font-size: 15px; font-weight: 700; letter-spacing: .08em; color: var(--bad); }
+  .pad .f { grid-area: 1 / 2; } .pad .l { grid-area: 2 / 1; } .pad .stop { grid-area: 2 / 2; }
+  .pad .r { grid-area: 2 / 3; } .pad .b { grid-area: 3 / 2; }
+
+  .speed { width: 100%; max-width: 320px; }
+  .speed label { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
+  .speed output { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin-top: 8px; }
+
+  .hint { margin-top: 14px; color: var(--muted); font-size: 12px; text-align: center; }
+  @media (pointer: coarse) { .hint { display: none; } }
+
+  /* Short screens: readings on the left of the panel, radar on the right. */
+  @media (max-height: 720px) {
+    /* 370px is everything on the page except the pad buttons. */
+    :root { --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc((100 * var(--vh) - 370px) / 3)); }
+    .tele { flex: none; display: grid; grid-template-columns: 3fr 2fr; grid-template-rows: auto 1fr;
+      column-gap: 12px; padding: 8px 12px; }
+    .tele-top { flex-wrap: wrap; gap: 0 8px; }
+    .dist { font-size: 24px; }
+    .sub { font-size: 11px; }
+    .note { font-size: 12px; }
+    .tele .radar { grid-area: 1 / 2 / 3 / 3; align-self: center; margin-top: 0; }
+    .tele.faulted .radar { display: none; }
+    .fault { grid-area: 1 / 2 / 3 / 3; align-self: center; margin: 0; font-size: 11px; }
+    .modes button { padding: 8px; }
+    .hint { display: none; }
+  }
+
+  /* Very short screens: drop the radar, keep distance and action on one line. */
+  @media (orientation: portrait) and (max-height: 520px) {
+    :root { --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc((100 * var(--vh) - 316px) / 3)); }
+    .tele { display: block; }
+    .note { font-size: 11px; line-height: 1.2; }
+    .pad .stop { font-size: 12px; padding: 0; }
+    .tele .radar, .sub, .tele.faulted .tele-top { display: none; }
+  }
+
+  /* Phone held sideways: status and speed on the left, pad on the right. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    :root { --gap: 8px; --cell: min(96px, calc((100 * var(--vh) - 84px) / 3)); }
+    body { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto auto minmax(0, 1fr) auto; column-gap: 24px; padding: 10px 16px; }
+    header, .modes, .tele, .speed { grid-column: 1; max-width: none; }
+    header { margin-bottom: 6px; }
+    .tele { align-self: start; max-height: 100%; margin-top: 8px; }
+    .speed { grid-row: 4; }
+    .note { grid-area: 1 / 2; margin: 0; width: calc(3 * var(--cell) + 2 * var(--gap));
+      font-size: 11px; line-height: 1.2; }
+    .pad { grid-area: 2 / 2 / 5 / 3; align-self: end; margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>IntroBot</h1>
+    <div class="conn"><span id="connText">connecting…</span><span id="dot" class="dot"></span></div>
+  </header>
+
+  <div class="modes" id="modes">
+    <button data-mode="manual">Manual</button>
+    <button data-mode="autonomous">Autonomous</button>
+  </div>
+
+  <div class="tele stale" id="tele">
+    <div class="tele-top">
+      <div class="dist" id="dist">—<small>cm</small></div>
+      <div class="action" id="action">idle</div>
+    </div>
+    <div class="sub" id="sub">waiting for data…</div>
+    <svg class="radar" viewBox="0 0 220 124" aria-label="Sensor view">
+      <!-- robot at (110,112); 100 px = 200 cm -->
+      <path class="ring" d="M10 112 A100 100 0 0 1 210 112"/>
+      <path class="ring" d="M35 112 A75 75 0 0 1 185 112"/>
+      <path class="ring" d="M60 112 A50 50 0 0 1 160 112"/>
+      <path class="ring th" id="thRing" d="M85 112 A25 25 0 0 1 135 112"/>
+      <line class="ring" x1="10" y1="112" x2="210" y2="112"/>
+      <text x="206" y="121" text-anchor="end">200</text>
+      <text x="181" y="121" text-anchor="end">150</text>
+      <text x="156" y="121" text-anchor="end">100</text>
+      <text x="4" y="108">L</text><text x="211" y="108">R</text>
+      <line class="beam" id="beam" x1="110" y1="112" x2="110" y2="14"/>
+      <circle class="scan" id="scanL" r="3.5" cx="-10" cy="-10"/>
+      <circle class="scan" id="scanR" r="3.5" cx="-10" cy="-10"/>
+      <text id="scanLt" x="12" y="100"></text>
+      <text id="scanRt" x="208" y="100" text-anchor="end"></text>
+      <circle class="hit" id="hit" r="4.5" cx="-10" cy="-10"/>
+      <rect class="bot" x="104" y="108" width="12" height="10" rx="2"/>
+    </svg>
+    <div class="fault" id="fault">Ultrasonic sensor is not responding. Check its power supply and wiring.</div>
+  </div>
+
+  <div class="note" id="note"></div>
+
+  <div class="pad off" id="pad">
+    <button class="f" data-cmd="f" aria-label="Forward">▲</button>
+    <button class="l" data-cmd="l" aria-label="Left">◀</button>
+    <button class="stop" data-cmd="s" aria-label="Stop">STOP</button>
+    <button class="r" data-cmd="r" aria-label="Right">▶</button>
+    <button class="b" data-cmd="b" aria-label="Backward">▼</button>
+  </div>
+
+  <div class="speed">
+    <label for="speed">Speed <output id="speedOut">60%</output></label>
+    <input id="speed" type="range" min="20" max="100" step="5" value="60">
+  </div>
+
+  <div class="hint">Hold a button to drive · keyboard: arrows / WASD, space to stop</div>
+
+<script>
+(() => {
+  // The firmware stops the motors if it hears nothing for ~500 ms, so a held
+  // command is re-sent as a heartbeat well inside that window.
+  const HEARTBEAT_MS = 150;
+
+  const $ = id => document.getElementById(id);
+  const pad = $('pad'), note = $('note'), dot = $('dot'), connText = $('connText');
+  const speed = $('speed'), speedOut = $('speedOut');
+  const modeButtons = [...document.querySelectorAll('#modes button')];
+
+  let ws = null, mode = null, held = null, timer = null, switching = null, switchTimer = null;
+  const tele = $('tele'), distEl = $('dist'), actionEl = $('action'), subEl = $('sub');
+  const beam = $('beam'), hit = $('hit');
+  const RANGE_CM = 200, R_PX = 100, CX = 110, CY = 112, STALE_MS = 1500;
+
+  function send(msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
+  }
+
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onopen = () => {
+      dot.classList.add('ok'); connText.textContent = 'connected';
+      send('?');
+    };
+    ws.onclose = () => {
+      dot.classList.remove('ok'); connText.textContent = 'reconnecting…';
+      release();
+      setMode(null);
+      setTimeout(connect, 1000);
+    };
+    ws.onmessage = e => {
+      let s;
+      try { s = JSON.parse(e.data); } catch (_) { return; }
+      if (switching && s.mode === switching) { switching = null; clearTimeout(switchTimer); }
+      if (s.mode !== mode || !switching) setMode(s.mode);
+      renderTelemetry(s);
+    };
+  }
+
+  function setMode(m) {
+    mode = m;
+    modeButtons.forEach(b => {
+      b.classList.toggle('on', b.dataset.mode === m);
+      b.disabled = !m || !!switching;
+    });
+    const manual = m === 'manual';
+    pad.classList.toggle('off', !manual);
+    note.textContent = switching ? 'Switching mode…'
+      : !m ? ''
+      : manual ? ''
+      : m === 'autonomous' ? 'Autonomous mode is driving. Switch to Manual to take over.'
+      : `Mode: ${m}`;
+    if (!manual) release();
+  }
+
+  modeButtons.forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.mode === mode) return;
+    switching = b.dataset.mode;
+    clearTimeout(switchTimer);
+    switchTimer = setTimeout(() => { switching = null; setMode(mode); }, 6000);
+    setMode(mode);
+    send('m ' + b.dataset.mode);
+  }));
+
+  // Servo angle: 0 = right, 90 = ahead, 180 = left. Screen: up is ahead.
+  function polar(angleDeg, cm) {
+    const r = Math.min(cm, RANGE_CM) / RANGE_CM * R_PX;
+    const a = angleDeg * Math.PI / 180;
+    return [CX + r * Math.cos(a), CY - r * Math.sin(a)];
+  }
+  function place(el, angle, cm) {
+    const [x, y] = polar(angle, cm);
+    el.setAttribute('cx', x.toFixed(1)); el.setAttribute('cy', y.toFixed(1));
+  }
+  function hide(el) { el.setAttribute('cx', -10); el.setAttribute('cy', -10); }
+  function fmtCm(v) { return v >= 999 ? 'open' : v <= 0 ? 'blocked' : Math.round(v) + ' cm'; }
+  function dirName(a) { return a > 135 ? 'left' : a < 45 ? 'right' : 'ahead'; }
+
+  function renderTelemetry(s) {
+    if (s.action === undefined) return;
+    const th = s.threshold || 50;
+    const r = th / RANGE_CM * R_PX;
+    $('thRing').setAttribute('d', `M${CX - r} ${CY} A${r} ${r} 0 0 1 ${CX + r} ${CY}`);
+
+    const stale = s.age_ms < 0 || s.age_ms > STALE_MS;
+    const fault = s.sensor === 'no_response' && !stale;
+    tele.classList.toggle('stale', stale);
+    tele.classList.toggle('faulted', fault);
+
+    beam.style.transform = `rotate(${90 - s.servo}deg)`;
+
+    const near = s.dist !== null && s.dist < th;
+    if (s.dist !== null) {
+      distEl.innerHTML = `${s.dist.toFixed(1)}<small>cm</small>`;
+      place(hit, s.dist_angle, s.dist);
+    } else {
+      distEl.innerHTML = s.sensor === 'out_of_range' ? '&gt;400<small>cm</small>'
+                       : '—<small>cm</small>';
+      if (s.sensor === 'out_of_range') place(hit, s.dist_angle, RANGE_CM); else hide(hit);
+    }
+    distEl.classList.toggle('near', near && !stale);
+    hit.classList.toggle('near', near);
+
+    actionEl.textContent = s.action;
+    actionEl.classList.toggle('alert', /fault|obstacle|lost/.test(s.action));
+
+    let sub = `servo ${Math.round(s.servo)}° (${dirName(s.servo)})`;
+    if (s.age_ms < 0) sub = 'no readings yet';
+    else if (stale) sub = s.mode === 'manual'
+        ? `sensor idle in manual mode · last reading ${Math.round(s.age_ms / 1000)} s ago`
+        : `last reading ${Math.round(s.age_ms / 1000)} s ago`;
+    subEl.textContent = sub;
+
+    if (s.scan) {
+      place($('scanL'), 180, s.scan.l); place($('scanR'), 0, s.scan.r);
+      $('scanLt').textContent = 'L ' + fmtCm(s.scan.l);
+      $('scanRt').textContent = fmtCm(s.scan.r) + ' R';
+    }
+  }
+
+  function drive(cmd) {
+    send(`d ${cmd} ${speed.value}`);
+  }
+
+  function hold(cmd) {
+    if (mode !== 'manual') return;
+    if (cmd === 's') { release(); return; }
+    if (held === cmd) return;
+    held = cmd;
+    pad.querySelectorAll('button').forEach(b => b.classList.toggle('held', b.dataset.cmd === cmd));
+    drive(cmd);
+    clearInterval(timer);
+    timer = setInterval(() => drive(held), HEARTBEAT_MS);
+  }
+
+  function release() {
+    const wasHeld = held !== null;
+    held = null;
+    clearInterval(timer); timer = null;
+    pad.querySelectorAll('button').forEach(b => b.classList.remove('held'));
+    if (wasHeld || mode === 'manual') drive('s');
+  }
+
+  pad.querySelectorAll('button').forEach(b => {
+    b.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      hold(b.dataset.cmd);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev =>
+      b.addEventListener(ev, () => { if (held === b.dataset.cmd) release(); }));
+    b.addEventListener('contextmenu', e => e.preventDefault());
+  });
+
+  const KEYS = {
+    ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b',
+    ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r', Space: 's',
+  };
+  window.addEventListener('keydown', e => {
+    const cmd = KEYS[e.code];
+    if (!cmd || e.repeat) return;
+    e.preventDefault();
+    hold(cmd);
+  });
+  window.addEventListener('keyup', e => {
+    if (KEYS[e.code] && KEYS[e.code] === held) release();
+  });
+
+  // Never leave the robot driving because the tab lost focus.
+  window.addEventListener('blur', release);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+
+  speed.addEventListener('input', () => {
+    speedOut.textContent = speed.value + '%';
+    if (held) drive(held);
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

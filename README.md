@@ -2,7 +2,12 @@
 
 Firmware for a small obstacle-avoiding robot built on an **ESP32**, using ESP-IDF.
 
-The robot drives forward continuously. A servo-mounted HC-SR04 ultrasonic sensor watches ahead; when something comes within 30 cm, the robot sweeps the sensor left and right, compares the two readings, turns toward whichever side is more open, and resumes driving.
+It has two driving modes, switchable at runtime from a web UI:
+
+- **Manual**: drive from a phone or browser on your home network. This is the mode at power-up, so the robot stays still until someone drives it.
+- **Autonomous**: the robot drives forward. A servo-mounted HC-SR04 ultrasonic sensor watches ahead. When something comes within 50 cm, the robot backs up, sweeps the sensor left and right, turns toward the more open side, and carries on.
+
+Wi-Fi credentials are provisioned over BLE with Espressif's **ESP BLE Provisioning** app ([Android](https://play.google.com/store/apps/details?id=com.espressif.provble) / [iOS](https://apps.apple.com/app/esp-ble-provisioning/id1473590141)).
 
 Motor direction is not wired directly to the ESP32 — all eight direction bits are pushed out through a 74HC595 shift register, which keeps the GPIO count down.
 
@@ -18,7 +23,7 @@ Motor direction is not wired directly to the ESP32 — all eight direction bits 
 
 ### Pin map
 
-Every connection is a `#define` at the top of [`main/main.c`](main/main.c) — change wiring there and nowhere else.
+Every connection is a `#define` in [`main/pins.h`](main/pins.h). Change wiring there and nowhere else. GPIO0 (the on-board BOOT button) is read at reset to trigger re-provisioning.
 
 | Signal | GPIO | Notes |
 | --- | --- | --- |
@@ -33,7 +38,7 @@ Every connection is a `#define` at the top of [`main/main.c`](main/main.c) — c
 | `USS_ECHO` | 23 | HC-SR04 echo |
 | `SERVO_GPIO` | 32 | Servo signal (LEDC, 50 Hz, 700–2200 µs) |
 
-Speed is not currently modulated: the four `*_PWM` pins are driven statically high (full speed), and the enable pins plus `SR_OE` act as the on/off gate.
+Speed is set by 20 kHz LEDC PWM on the four `*_PWM` pins (LEDC timer 1, channels 1–4). The servo uses timer 0 / channel 0. The enable pins plus `SR_OE` act as the on/off gate.
 
 ### Shift register bit mapping
 
@@ -109,7 +114,43 @@ idf.py -p /dev/ttyUSB0 flash monitor
 
 Press **Ctrl-]** to exit the monitor. To watch the logs without reflashing, use `idf.py -p /dev/ttyUSB0 monitor`.
 
-The console runs at 115200 baud. On boot you should see log lines tagged `ROBOT` — `app started`, `levels set`, `servo centred on GPIO32`, then a running commentary of the direction changes.
+The console runs at 115200 baud. On boot you should see `MAIN: app started`, `OBSTACLE_SENSOR: servo centred on GPIO32`, the mode manager starting `manual`, and then `WIFI_PROV` messages.
+
+## Wi-Fi provisioning and the web UI
+
+**First boot:** with no Wi-Fi credentials stored, the robot advertises over BLE as `PROV_xxxxxx`, where the suffix is the end of its MAC address. The serial log prints the exact name.
+
+1. Open the ESP BLE Provisioning app and tap *Provision Device*. Choose *I don't have a QR code* and pick `PROV_xxxxxx`.
+2. When the app asks for a proof of possession, enter the password (default `introbot`). The username is `wifiprov`, which the app fills in for you.
+3. Pick your home network and enter its password. The robot joins and saves the credentials in NVS. On later boots it reconnects on its own.
+
+Change the password (and the hostname) under `idf.py menuconfig` → **IntroBot**. Please change it from the default.
+
+**Re-provisioning:** hold the **BOOT** button while pressing **EN/RESET**. The stored credentials are wiped and BLE provisioning starts again.
+
+**Driving:** browse to `http://introbot.local/`, or to the IP address printed in the serial log if your device doesn't resolve mDNS (older Android). The page has a Manual / Autonomous switch, a hold-to-drive D-pad and a speed slider. You can also use arrow keys or WASD, with space to stop. The robot only drives while a button is held. If commands stop arriving for 500 ms (`INTROBOT_MANUAL_DEADMAN_MS`), the firmware stops the motors, so a dropped connection or a closed tab never leaves it running.
+
+## Architecture
+
+```
+            ┌──────────────┐  "m <mode>"   ┌──────────────┐
+ browser ──▶│  web_server  │──────────────▶│ mode_manager │── start/stop ──┐
+   (WS)     └──────┬───────┘               └──────────────┘                │
+                   │ "d <cmd> <speed>"                                      ▼
+                   ▼                                   ┌────────────┐  ┌─────────────────┐
+            ┌──────────────┐                           │ autonomous │──│ obstacle_sensor │
+            │ mode_manual  │                           └─────┬──────┘  │ (servo + HC-SR04)│
+            └──────┬───────┘                                 │         └─────────────────┘
+                   └──────────────┬──────────────────────────┘
+                                  ▼
+                       vehicle_driver_t  (hbridge_driver: 74HC595 + LEDC PWM)
+```
+
+- **`vehicle_driver_t`** ([`driver.h`](main/driver.h)) is the motion interface (forward/backward/turn/stop/speed). Modes only touch motors through it.
+- **`drive_mode_t`** ([`drive_mode.h`](main/drive_mode.h)) is what every mode implements: `start(driver)` and a blocking `stop()`. The mode manager ensures only one mode owns the driver at a time.
+- To add a mode, implement `drive_mode_t`, add an id to `drive_mode_id_t` in `mode_manager.h`, register it in `main.c`, and add a button with its `name` to `main/web/index.html`.
+
+The WebSocket protocol is documented in [`main/web_server.h`](main/web_server.h).
 
 **Permission denied on the serial port?** Your user needs to be in the group that owns the device — `uucp` on Arch/Manjaro, `dialout` on Debian/Ubuntu:
 
@@ -126,10 +167,24 @@ Log out and back in for the group change to apply.
 ```
 CMakeLists.txt          Top-level project definition (project name: introbot)
 sdkconfig               Checked-in build configuration (target: esp32, 2MB flash)
+partitions.csv          Single 1.9MB app partition (Wi-Fi + BLE + HTTP needs > 1MB)
+sdkconfig.defaults      The non-default config this project relies on
 main/
 ├── CMakeLists.txt      Component registration and dependency list
-├── idf_component.yml   External dependencies (espressif/servo)
-└── main.c              All firmware logic
+├── idf_component.yml   External dependencies (servo, network_provisioning, mdns)
+├── Kconfig.projbuild   menuconfig → IntroBot: provisioning password, hostname, dead-man
+├── main.c              Wires driver, modes, Wi-Fi and web server together
+├── pins.h              All GPIO assignments
+├── driver.h            vehicle_driver_t interface
+├── hbridge_driver.c    vehicle_driver_t over 74HC595 + LEDC
+├── obstacle_sensor.c   Servo + HC-SR04 (used by autonomous mode)
+├── drive_mode.h        drive_mode_t interface
+├── mode_manager.c      Registers modes, switches between them
+├── mode_autonomous.c   Obstacle-avoidance mode
+├── mode_manual.c       Remote-control mode with dead-man stop
+├── wifi_prov.c         NVS, Wi-Fi STA, BLE provisioning, mDNS
+├── web_server.c        HTTP + WebSocket server
+└── web/index.html      Control UI (embedded in the firmware)
 managed_components/     Fetched from the ESP Component Registry — do not edit
 ```
 
