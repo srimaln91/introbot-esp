@@ -8,19 +8,26 @@
   :root {
     --bg: #12151a; --panel: #1b2028; --line: #2a313c; --text: #e6e9ee;
     --muted: #8a94a3; --accent: #3fb68b; --warn: #e0a43a; --bad: #e05a4f;
+    /* dvh tracks the visible area as mobile browser toolbars show and hide. */
+    --vh: 1vh; --gap: 10px;
+    --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc(13 * var(--vh)));
   }
+  @supports (height: 1dvh) { :root { --vh: 1dvh; } }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  html, body { margin: 0; height: calc(100 * var(--vh)); overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--text);
     font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  /* The page never scrolls: the radar takes whatever height is left over. */
   body { display: flex; flex-direction: column; align-items: center;
-    padding: max(16px, env(safe-area-inset-top)) 16px 24px;
+    padding: 12px 16px 16px;
     user-select: none; -webkit-user-select: none; touch-action: none; }
   header { width: 100%; max-width: 420px; display: flex; align-items: center;
-    justify-content: space-between; margin-bottom: 20px; }
+    justify-content: space-between; margin-bottom: 12px; }
   h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
   .conn { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
   .dot.ok { background: var(--accent); }
+
+  body > * { flex: none; }
 
   .modes { width: 100%; max-width: 420px; display: grid; grid-template-columns: 1fr 1fr;
     background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 4px; }
@@ -29,7 +36,8 @@
   .modes button.on { background: var(--accent); color: #0b1410; }
   .modes button:disabled { opacity: .5; cursor: default; }
 
-  .tele { width: 100%; max-width: 420px; margin-top: 14px; background: var(--panel);
+  .tele { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;
+    width: 100%; max-width: 420px; margin-top: 12px; background: var(--panel);
     border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; }
   .tele-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .dist { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -39,7 +47,8 @@
     background: #24303b; color: var(--text); white-space: nowrap; }
   .action.alert { background: var(--bad); color: #fff; }
   .sub { color: var(--muted); font-size: 12px; margin-top: 2px; min-height: 16px; }
-  .radar { display: block; width: 100%; height: auto; margin-top: 6px; }
+  .tele > * { flex: none; }
+  .tele .radar { display: block; flex: 0 1 auto; min-height: 0; width: 100%; margin-top: 6px; }
   .radar .ring { fill: none; stroke: var(--line); stroke-width: 1; }
   .radar .ring.th { stroke: var(--bad); stroke-dasharray: 3 3; opacity: .8; }
   .radar text { fill: var(--muted); font-size: 8px; }
@@ -54,10 +63,10 @@
     background: rgba(224, 90, 79, .15); color: var(--bad); font-size: 13px; }
   .tele.faulted .fault { display: block; }
 
-  .note { min-height: 22px; margin: 14px 0 6px; color: var(--warn); font-size: 13px; text-align: center; }
+  .note { min-height: 22px; margin: 8px 0 4px; color: var(--warn); font-size: 13px; text-align: center; }
 
-  .pad { display: grid; grid-template-columns: repeat(3, 96px); grid-template-rows: repeat(3, 96px);
-    gap: 10px; margin: 8px 0 26px; transition: opacity .2s; }
+  .pad { display: grid; grid-template-columns: repeat(3, var(--cell)); grid-template-rows: repeat(3, var(--cell));
+    gap: var(--gap); margin: 4px 0 16px; transition: opacity .2s; }
   .pad.off { opacity: .3; pointer-events: none; }
   .pad button { border: 1px solid var(--line); border-radius: 18px; background: var(--panel);
     color: var(--text); font-size: 34px; cursor: pointer; touch-action: none; }
@@ -71,9 +80,47 @@
   .speed output { color: var(--text); font-variant-numeric: tabular-nums; }
   input[type=range] { width: 100%; accent-color: var(--accent); margin-top: 8px; }
 
-  .hint { margin-top: 22px; color: var(--muted); font-size: 12px; text-align: center; }
-  @media (max-width: 360px) {
-    .pad { grid-template-columns: repeat(3, 80px); grid-template-rows: repeat(3, 80px); }
+  .hint { margin-top: 14px; color: var(--muted); font-size: 12px; text-align: center; }
+  @media (pointer: coarse) { .hint { display: none; } }
+
+  /* Short screens: readings on the left of the panel, radar on the right. */
+  @media (max-height: 720px) {
+    /* 370px is everything on the page except the pad buttons. */
+    :root { --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc((100 * var(--vh) - 370px) / 3)); }
+    .tele { flex: none; display: grid; grid-template-columns: 3fr 2fr; grid-template-rows: auto 1fr;
+      column-gap: 12px; padding: 8px 12px; }
+    .tele-top { flex-wrap: wrap; gap: 0 8px; }
+    .dist { font-size: 24px; }
+    .sub { font-size: 11px; }
+    .note { font-size: 12px; }
+    .tele .radar { grid-area: 1 / 2 / 3 / 3; align-self: center; margin-top: 0; }
+    .tele.faulted .radar { display: none; }
+    .fault { grid-area: 1 / 2 / 3 / 3; align-self: center; margin: 0; font-size: 11px; }
+    .modes button { padding: 8px; }
+    .hint { display: none; }
+  }
+
+  /* Very short screens: drop the radar, keep distance and action on one line. */
+  @media (orientation: portrait) and (max-height: 520px) {
+    :root { --cell: min(96px, calc((100vw - 32px - 2 * var(--gap)) / 3), calc((100 * var(--vh) - 316px) / 3)); }
+    .tele { display: block; }
+    .note { font-size: 11px; line-height: 1.2; }
+    .pad .stop { font-size: 12px; padding: 0; }
+    .tele .radar, .sub, .tele.faulted .tele-top { display: none; }
+  }
+
+  /* Phone held sideways: status and speed on the left, pad on the right. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    :root { --gap: 8px; --cell: min(96px, calc((100 * var(--vh) - 84px) / 3)); }
+    body { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto auto minmax(0, 1fr) auto; column-gap: 24px; padding: 10px 16px; }
+    header, .modes, .tele, .speed { grid-column: 1; max-width: none; }
+    header { margin-bottom: 6px; }
+    .tele { align-self: start; max-height: 100%; margin-top: 8px; }
+    .speed { grid-row: 4; }
+    .note { grid-area: 1 / 2; margin: 0; width: calc(3 * var(--cell) + 2 * var(--gap));
+      font-size: 11px; line-height: 1.2; }
+    .pad { grid-area: 2 / 2 / 5 / 3; align-self: end; margin: 0; }
   }
 </style>
 </head>
